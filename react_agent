@@ -1,0 +1,85 @@
+from typing import Annotated, Sequence, TypedDict
+from dotenv import load_dotenv  
+from langchain_core.messages import BaseMessage # The foundational class for all message types in LangGraph
+from langchain_core.messages import ToolMessage # Passes data back to LLM after it calls a tool such as the content and the tool_call_id
+from langchain_core.messages import SystemMessage # Message for providing instructions to the LLM
+from langchain.chat_models import init_chat_model
+from langchain_core.tools import tool
+from langgraph.graph.message import add_messages #reducer function which appends the nessgaes
+from langgraph.graph import StateGraph, START, END
+from langgraph.prebuilt import ToolNode
+
+from pydantic import BaseModel, Field
+
+from typing_extensions import TypedDict
+
+load_dotenv()
+
+
+class AgentState(TypedDict):
+    messages: Annotated[Sequence[BaseMessage], add_messages]
+
+model = init_chat_model(
+    "llama3-8b-8192",  # or "llama3-70b-4096", "mixtral-8x7b-32768", "gemma-7b-it"
+    model_provider="groq"
+)
+
+@tool
+def add(a:int, b:int):
+    """Add two numbers."""
+    return a + b
+@tool
+def multiply(a:int,b:int):
+    """Multiply two numbers."""
+    return a * b    
+@tool
+def subtract(a:int,b:int):
+    """Subtract two numbers."""
+    return a - b
+
+tools = [add, multiply, subtract]
+
+model = model.bind_tools(tools)
+
+def model_call(state: AgentState) -> AgentState:
+    system_prompt = """You are an AI assistant that can perform addition using the tool provided."""
+    response = model.invoke([system_prompt] + list(state["messages"]))
+    return {"messages": [response]}
+
+
+def should_continue(state: AgentState):
+    messages = state["messages"]
+    last_message = messages[-1]
+    if not last_message.tool_calls:
+        return "end"
+    else:
+        return "continue"
+    
+graph = StateGraph(AgentState)
+graph.add_node("our_agent", model_call)
+tool_node = ToolNode(tools=tools)
+graph.add_node("tool_node", tool_node)
+
+graph.add_edge(START, "our_agent")
+graph.add_conditional_edges(
+    "our_agent", 
+    should_continue,
+    {
+        "continue": "tool_node",
+        "end": END
+    }
+)
+graph.add_edge("tool_node", "our_agent")
+app = graph.compile()
+
+def print_stream(stream):
+    for s in stream:
+        message = s["messages"][-1]
+        if isinstance(message, tuple):
+            print(message)
+        else:
+            message.pretty_print()
+
+
+inputs = {"messages": [("user","40 + 12 - 3 tell me a joke")]}
+print_stream(app.stream(inputs, stream_mode="values"))
